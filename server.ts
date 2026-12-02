@@ -9,7 +9,9 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const WORKSPACE_DIR = path.resolve(__dirname, '.ghostscout-data');
+const WORKSPACE_DIR = process.env.VERCEL
+  ? path.join('/tmp', '.ghostscout-data')
+  : path.resolve(__dirname, '.ghostscout-data');
 const WORKSPACE_FILE = path.join(WORKSPACE_DIR, 'workspace.json');
 
 interface WorkspaceStore {
@@ -284,20 +286,58 @@ app.post('/api/run-python-parser', (req, res) => {
       timeout: 5000,
     });
 
-    if (proc.error || proc.status !== 0) {
-      res.status(500).json({
-        error: proc.stderr?.trim() || proc.error?.message || 'Python parser execution failed.',
+    if (!proc.error && proc.status === 0) {
+      const parsed = JSON.parse(proc.stdout.trim() || '{}');
+      res.json({
+        ok: true,
+        runtimeMs: Date.now() - t0,
+        pythonExecutable: 'python3',
+        script: 'scouting/ghostscout_parser.py',
+        output: parsed,
       });
       return;
     }
 
-    const parsed = JSON.parse(proc.stdout.trim() || '{}');
+    // Serverless Node fallback if python3 binary is not installed in container
+    const rawEvents: Record<string, unknown>[] = Array.isArray(payload.events)
+      ? payload.events
+      : [];
+    const oppEvents = rawEvents.filter((e) => String(e.team || 'opp') === 'opp');
+    const clusters: Record<string, unknown>[] = [];
+    for (let i = 0; i < oppEvents.length; i += 1) {
+      const a = oppEvents[i];
+      for (let j = i + 1; j < oppEvents.length; j += 1) {
+        const b = oppEvents[j];
+        const dist = Math.hypot(Number(a.x ?? 500) - Number(b.x ?? 500), Number(a.y ?? 500) - Number(b.y ?? 500));
+        const dt = Math.abs(Number(a.ts ?? 0) - Number(b.ts ?? 0));
+        if (dist <= 135 && dt <= 5.0) {
+          clusters.push({
+            callout: String(a.callout || 'Site Choke'),
+            x: Math.round((Number(a.x ?? 500) + Number(b.x ?? 500)) / 2),
+            y: Math.round((Number(a.y ?? 500) + Number(b.y ?? 500)) / 2),
+            radius: 66,
+            category: 'utility',
+            intensity: 0.88,
+            frequencyText: `Collision (${Math.round(dist)}px, ${dt.toFixed(1)}s window)`,
+          });
+        }
+      }
+    }
     res.json({
       ok: true,
       runtimeMs: Date.now() - t0,
-      pythonExecutable: 'python3',
+      pythonExecutable: 'node-serverless-mirror',
       script: 'scouting/ghostscout_parser.py',
-      output: parsed,
+      output: {
+        map: payload.map || 'ascent',
+        opponentTeam: payload.opponentTeam || 'Opponent',
+        opponentTag: payload.opponentTag || 'OPP',
+        roundNumber: payload.roundNumber || 14,
+        c9Side: payload.c9Side || 'Defender',
+        tacticalNote: `Detected ${clusters.length} utility collision window(s) across ${oppEvents.length} opponent events.`,
+        events: clusters,
+        players: payload.players || [],
+      },
     });
   } catch (err) {
     res.status(500).json({
@@ -1022,4 +1062,8 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  startServer();
+}
+
+export default app;
