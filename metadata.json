@@ -1,0 +1,6 @@
+{
+  "name": "C9 GhostScout AI",
+  "description": "Dark-mode VALORANT and Game Changers tactical scouting command center built with JetBrains workflows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
