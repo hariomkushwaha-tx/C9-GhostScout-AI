@@ -18,6 +18,8 @@ import {
   RotateCcw,
   RefreshCw,
   FileText,
+  Play,
+  Sparkles,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import {
@@ -47,9 +49,12 @@ interface TacticalChatPanelProps {
   onClearChat: () => void;
   isQuerying: boolean;
   aiError: string | null;
+  onRetryLast?: () => void;
+  onSwitchToInstantAndSolve?: () => void;
   onSendQuery: (query: string, attachments?: ChatAttachment[]) => void;
   counterHighlightActive: boolean;
   onToggleCounterHighlight: () => void;
+  onApplyCounterAndTimer?: () => void;
 }
 
 const SKILL_LENSES: Array<{ id: SkillLens; label: string }> = [
@@ -111,9 +116,12 @@ export const TacticalChatPanel: React.FC<TacticalChatPanelProps> = ({
   onClearChat,
   isQuerying,
   aiError,
+  onRetryLast,
+  onSwitchToInstantAndSolve,
   onSendQuery,
   counterHighlightActive,
   onToggleCounterHighlight,
+  onApplyCounterAndTimer,
 }) => {
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
@@ -722,12 +730,75 @@ export const TacticalChatPanel: React.FC<TacticalChatPanelProps> = ({
                     <p className="mt-2 text-xs italic leading-relaxed text-slate-900 dark:text-slate-100">
                       {msg.cards.teamCallout30s.script}
                     </p>
+                    {onApplyCounterAndTimer && (
+                      <div className="mt-2.5 flex items-center justify-end">
+                        <button
+                          type="button"
+                          onClick={onApplyCounterAndTimer}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-[#0077CC] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[#0062A8]"
+                        >
+                          <Play className="h-3 w-3" />
+                          <span>Apply Counter &amp; Start 30s Clock</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
             </motion.div>
           );
         })}
+
+        {!isQuerying &&
+          !aiError &&
+          messages.length > 0 &&
+          messages[messages.length - 1].sender === 'jarvis' && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <Sparkles className="h-3 w-3 text-[#0077CC] dark:text-[#38BDF8]" />
+                Next
+              </span>
+              {(solverMode === 'universal'
+                ? skillLens === 'code'
+                  ? [
+                      'Add unit tests & edge cases',
+                      'Optimize time & space complexity',
+                      'Explain line by line in Hinglish',
+                    ]
+                  : skillLens === 'study'
+                    ? [
+                        'Verify with a second method',
+                        'Give a practice problem to solve',
+                        'Explain simply in Hinglish',
+                      ]
+                    : skillLens === 'esports'
+                      ? [
+                          'Give 30s IGL timeout comms',
+                          'Show BO3 map veto matrix',
+                          'What if opponent forces Stingers?',
+                        ]
+                      : [
+                          'Summarize in a clean Markdown table',
+                          'Explain in simple Hindi + English',
+                          'Give an actionable 3-step checklist',
+                        ]
+                : [
+                    `What if ${scenario.opponentTag} fakes and hits opposite site?`,
+                    'Give BO3 map veto pick/ban order',
+                    'Switch to anti-eco spacing plan',
+                  ]
+              ).map((followUp) => (
+                <button
+                  key={followUp}
+                  type="button"
+                  onClick={() => onSendQuery(followUp)}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-300 transition-colors hover:border-[#0077CC] hover:text-[#0077CC] dark:hover:text-[#38BDF8]"
+                >
+                  {followUp}
+                </button>
+              ))}
+            </div>
+          )}
 
         {isQuerying && (
           <div className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-300">
@@ -743,20 +814,39 @@ export const TacticalChatPanel: React.FC<TacticalChatPanelProps> = ({
         )}
 
         {aiError && (
-          <div className="space-y-2 rounded-lg border border-rose-200 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-950/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300">
+          <div className="space-y-2.5 rounded-lg border border-amber-300/70 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-950/25 px-3.5 py-3 text-xs text-amber-900 dark:text-amber-200">
             <div className="flex items-start gap-2">
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{aiError}</span>
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span className="leading-relaxed">{aiError}</span>
             </div>
-            {aiMode === 'gemini' && (
-              <button
-                type="button"
-                onClick={() => onChangeAiMode('local')}
-                className="rounded-md border border-rose-300 dark:border-rose-500/50 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-950/60"
-              >
-                Switch to Instant Engine (Zero-Key Trained Rules)
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {onRetryLast && (
+                <button
+                  type="button"
+                  disabled={isQuerying}
+                  onClick={onRetryLast}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 dark:border-amber-500/50 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-amber-900 dark:text-amber-100 hover:bg-amber-100/70 dark:hover:bg-amber-950/60"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Retry Live AI</span>
+                </button>
+              )}
+              {aiMode === 'gemini' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onSwitchToInstantAndSolve) {
+                      onSwitchToInstantAndSolve();
+                    } else {
+                      onChangeAiMode('local');
+                    }
+                  }}
+                  className="rounded-md bg-[#0077CC] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0062A8]"
+                >
+                  Use Instant Engine &amp; Answer Now
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -851,7 +941,7 @@ export const TacticalChatPanel: React.FC<TacticalChatPanelProps> = ({
               isListening
                 ? 'Listening...'
                 : solverMode === 'universal'
-                  ? 'Ask anything, upload image/code, Hindi/English...'
+                  ? 'Ask anything, paste URL, attach image/code...'
                   : `Query ${scenario.opponentTag} on ${scenario.mapName}...`
             }
             aria-label="Ask GhostScout AI"

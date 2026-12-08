@@ -85,32 +85,36 @@ function shouldUseSearchGrounding(_query: string, explicitFlag?: boolean): boole
   return explicitFlag === true;
 }
 
+function hasUrlsInPrompt(query: string): boolean {
+  return /https?:\/\/[^\s]+/i.test(query);
+}
+
 function getSkillLensInstruction(lens: unknown): string {
   switch (lens) {
     case 'code':
       return (
-        'Active Specialist Mode: Senior Principal Software Engineer (Claude-grade coding precision). ' +
-        'Write clean, production-ready code with fenced language code blocks, explain root bugs concisely, and include edge cases and commands to verify.'
+        'Active Specialist Mode: Principal Software Architect & Systems Debugger. ' +
+        'Diagnose root causes precisely, deliver complete production-ready code inside labeled fenced blocks, highlight time/space complexity & edge cases, and give exact verification commands.'
       );
     case 'study':
       return (
-        'Active Specialist Mode: Master Tutor & STEM Problem Solver (step-by-step clarity). ' +
-        'Break complex math, science, or exam problems into clear numbered derivations, intuitive analogies, and final highlighted answers.'
+        'Active Specialist Mode: Frontier STEM Tutor & Olympiad Problem Solver. ' +
+        'Derive every math, physics, CS, or logic problem step-by-step with clear formulas, intuitive analogies, edge-case checks, and a bold verified final answer.'
       );
     case 'writing':
       return (
-        'Active Specialist Mode: Executive Strategist, Editor & Analyst (Kimi/ChatGPT-grade clarity). ' +
-        'Produce crisp, persuasive emails, summaries, structured markdown tables, pitch decks, and long-document takeaways.'
+        'Active Specialist Mode: Executive Strategist, Product Writer & Analyst. ' +
+        'Deliver crisp executive summaries, persuasive memos, structured Markdown comparison tables, hackathon pitches, and actionable decision matrices.'
       );
     case 'esports':
       return (
-        'Active Specialist Mode: Cloud9 Head Analyst & VCT IGL Coach. ' +
-        'Deliver actionable economy math, map callout positioning, utility timings, and win-condition protocols grounded in the active match context.'
+        'Active Specialist Mode: Cloud9 VCT Head Analyst & Tactical IGL Coach. ' +
+        'Ground every answer in the live match telemetry, economy math, map callout timings, utility collision windows, and BO3 veto win deltas. Include exact 30-second comms when helpful.'
       );
     default:
       return (
-        'Active Specialist Mode: Universal Assistant for Everyone. ' +
-        'Adapt seamlessly to any request—daily tasks, coding, study, math, business, creative writing, document/image analysis, or esports—with clear headings, bullet points, or tables where helpful.'
+        'Active Specialist Mode: Frontier Universal AI Assistant. ' +
+        'Calibrate depth to the question: be crisp and direct for quick greetings or simple facts, and deeply structured with Markdown headings, comparison tables, code blocks, and step-by-step reasoning for complex tasks.'
       );
   }
 }
@@ -203,11 +207,11 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
         'Gemini API quota/rate limit reached (429 RESOURCE_EXHAUSTED). Upgrade quota in Settings > Secrets or click "Switch to Instant" for zero-key problem solving.',
     };
   }
-  if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand')) {
+  if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand') || lower.includes('timeout') || lower.includes('aborted')) {
     return {
       status: 503,
       message:
-        'Gemini model is experiencing temporary high demand (503). Retry in a moment or switch to Instant Engine.',
+        'Google Gemini servers are experiencing temporary high demand (503). Your API key is fine — tap "Retry Live AI" or click "Use Instant Engine & Answer Now" below.',
     };
   }
   if (lower.includes('403') || lower.includes('permission_denied') || lower.includes('api_key_invalid')) {
@@ -220,17 +224,41 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
   return { status: 502, message: raw };
 }
 
+function isTransient503Error(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
+  return (
+    msg.includes('503') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('timeout') ||
+    msg.includes('aborted')
+  );
+}
+
+function getModelCandidates(preferDeep: boolean): Array<{ model: string; thinking: ThinkingLevel; label: string }> {
+  if (preferDeep) {
+    return [
+      { model: SMART_MODEL, thinking: ThinkingLevel.HIGH, label: 'Hydrogen Deep Think' },
+      { model: FAST_MODEL, thinking: ThinkingLevel.MEDIUM, label: 'Flash Lite Deep (Auto Failover)' },
+    ];
+  }
+  return [
+    { model: FAST_MODEL, thinking: ThinkingLevel.MINIMAL, label: 'Flash Lite' },
+    { model: SMART_MODEL, thinking: ThinkingLevel.LOW, label: 'Hydrogen (Auto Failover)' },
+  ];
+}
+
 async function withGeminiRetry<T>(fn: () => Promise<T>, maxRetries = 1): Promise<T> {
   let attempt = 0;
   while (true) {
+    const startedAt = Date.now();
     try {
       return await fn();
     } catch (err) {
-      const msg = err instanceof Error ? err.message.toLowerCase() : '';
-      const isTransient503 = msg.includes('503') || msg.includes('unavailable');
-      if (attempt < maxRetries && isTransient503) {
+      const elapsed = Date.now() - startedAt;
+      if (attempt < maxRetries && isTransient503Error(err) && elapsed < 4500) {
         attempt += 1;
-        await new Promise((resolve) => setTimeout(resolve, 900 * attempt));
+        await new Promise((resolve) => setTimeout(resolve, 450 * attempt));
         continue;
       }
       throw err;
@@ -396,64 +424,89 @@ app.post('/api/scout', async (req, res) => {
       `Query: ${query}`,
     ].join('\n');
 
-    const response = await withGeminiRetry(() =>
-      ai.models.generateContent({
-        model: FAST_MODEL,
-        contents: prompt,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              threatPattern: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  callout: { type: Type.STRING },
-                  confidence: { type: Type.STRING },
-                  summary: { type: Type.STRING },
-                  keyTrigger: { type: Type.STRING },
+    const candidates = getModelCandidates(false);
+    let response = null;
+    let usedModel = FAST_MODEL;
+    let lastErr: unknown = null;
+
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+      const cand = candidates[idx];
+      try {
+        response = await withGeminiRetry(
+          () =>
+            ai.models.generateContent({
+              model: cand.model,
+              contents: prompt,
+              config: {
+                abortSignal: AbortSignal.timeout(9000),
+                systemInstruction,
+                thinkingConfig: { thinkingLevel: cand.thinking },
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    threatPattern: {
+                      type: Type.OBJECT,
+                      properties: {
+                        title: { type: Type.STRING },
+                        callout: { type: Type.STRING },
+                        confidence: { type: Type.STRING },
+                        summary: { type: Type.STRING },
+                        keyTrigger: { type: Type.STRING },
+                      },
+                      required: ['title', 'callout', 'confidence', 'summary', 'keyTrigger'],
+                    },
+                    counterSetup: {
+                      type: Type.OBJECT,
+                      properties: {
+                        title: { type: Type.STRING },
+                        positioning: { type: Type.STRING },
+                        utilityTiming: { type: Type.STRING },
+                        primaryAgent: { type: Type.STRING },
+                      },
+                      required: ['title', 'positioning', 'utilityTiming', 'primaryAgent'],
+                    },
+                    economyRiskCall: {
+                      type: Type.OBJECT,
+                      properties: {
+                        title: { type: Type.STRING },
+                        buyDirective: { type: Type.STRING },
+                        ultDelta: { type: Type.STRING },
+                        riskLevel: { type: Type.STRING },
+                        rationale: { type: Type.STRING },
+                      },
+                      required: ['title', 'buyDirective', 'ultDelta', 'riskLevel', 'rationale'],
+                    },
+                    teamCallout30s: {
+                      type: Type.OBJECT,
+                      properties: {
+                        title: { type: Type.STRING },
+                        durationLabel: { type: Type.STRING },
+                        script: { type: Type.STRING },
+                      },
+                      required: ['title', 'durationLabel', 'script'],
+                    },
+                  },
+                  required: ['threatPattern', 'counterSetup', 'economyRiskCall', 'teamCallout30s'],
                 },
-                required: ['title', 'callout', 'confidence', 'summary', 'keyTrigger'],
               },
-              counterSetup: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  positioning: { type: Type.STRING },
-                  utilityTiming: { type: Type.STRING },
-                  primaryAgent: { type: Type.STRING },
-                },
-                required: ['title', 'positioning', 'utilityTiming', 'primaryAgent'],
-              },
-              economyRiskCall: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  buyDirective: { type: Type.STRING },
-                  ultDelta: { type: Type.STRING },
-                  riskLevel: { type: Type.STRING },
-                  rationale: { type: Type.STRING },
-                },
-                required: ['title', 'buyDirective', 'ultDelta', 'riskLevel', 'rationale'],
-              },
-              teamCallout30s: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  durationLabel: { type: Type.STRING },
-                  script: { type: Type.STRING },
-                },
-                required: ['title', 'durationLabel', 'script'],
-              },
-            },
-            required: ['threatPattern', 'counterSetup', 'economyRiskCall', 'teamCallout30s'],
-          },
-        },
-      })
-    );
+            }),
+          idx === candidates.length - 1 ? 1 : 0
+        );
+        usedModel = cand.model;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (isTransient503Error(err) && idx < candidates.length - 1) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!response) {
+      throw lastErr || new Error('Gemini unavailable');
+    }
 
     const rawText = response.text?.trim();
     if (!rawText) {
@@ -462,7 +515,7 @@ app.post('/api/scout', async (req, res) => {
     }
 
     const parsed = JSON.parse(rawText);
-    res.json({ cards: parsed, model: FAST_MODEL });
+    res.json({ cards: parsed, model: usedModel });
   } catch (err) {
     const formatted = formatGeminiError(err);
     res.status(formatted.status).json({ error: formatted.message });
@@ -503,15 +556,16 @@ app.post('/api/ai/solve-stream', async (req, res) => {
   try {
     const ai = getAiClient(apiKey);
     const isDeep = reasoningMode === 'deep';
-    const selectedModel = isDeep ? SMART_MODEL : FAST_MODEL;
+    const candidates = getModelCandidates(isDeep);
     let useSearch = shouldUseSearchGrounding(query, Boolean(webSearch));
+    let useUrlContext = hasUrlsInPrompt(query);
     let searchFallbackUsed = false;
 
     const systemInstruction =
-      'You are GhostScout Omni AI — a frontier-grade, universal AI assistant combining fast precision, structured reasoning, coding mastery, and multimodal intelligence. ' +
+      'You are GhostScout Omni AI — a frontier-grade, adaptive universal intelligence combining deep analytical reasoning, production engineering, STEM rigor, and VCT tactical analytics. ' +
       `${getSkillLensInstruction(skillLens)} ` +
-      'Always respond in the exact language/script of the user (Hindi, Hinglish, or English). ' +
-      'Format cleanly with Markdown headings, fenced code blocks (with language name), tables, or bullet steps whenever useful. Never give vague filler.' +
+      'Always respond in the exact language and script of the user (Hindi, Hinglish, or English). ' +
+      'Structure complex responses with clean Markdown headings, numbered steps, tables, or fenced language code blocks; keep casual greetings brief and natural. Never output vague filler.' +
       formatTrainedRules(trainedRules);
 
     const contents = buildMultimodalContents({
@@ -521,62 +575,119 @@ app.post('/api/ai/solve-stream', async (req, res) => {
       attachments,
       includeMatchContext:
         skillLens === 'esports' ||
-        /\b(c9|cloud9|ascent|haven|lotus|jett|sova|round|eco|map|veto|match)\b/i.test(query),
+        /\b(c9|cloud9|ascent|haven|lotus|jett|sova|omen|viper|killjoy|round|eco|map|veto|match|grid)\b/i.test(query),
     });
-
-    const runStream = async (withSearch: boolean) =>
-      ai.models.generateContentStream({
-        model: selectedModel,
-        contents,
-        config: {
-          systemInstruction,
-          thinkingConfig: {
-            thinkingLevel: isDeep ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
-          },
-          ...(withSearch ? { tools: [{ googleSearch: {} }] } : {}),
-        },
-      });
-
-    let stream;
-    try {
-      stream = await runStream(useSearch);
-    } catch (streamInitErr) {
-      const msg = streamInitErr instanceof Error ? streamInitErr.message.toLowerCase() : '';
-      if (useSearch && (msg.includes('429') || msg.includes('resource_exhausted') || msg.includes('quota'))) {
-        useSearch = false;
-        searchFallbackUsed = true;
-        stream = await runStream(false);
-      } else {
-        throw streamInitErr;
-      }
-    }
 
     const collectedSources: { title: string; uri: string }[] = [];
     const seenUris = new Set<string>();
+    let activeLabel = candidates[0].label;
+    let emittedAnyDelta = false;
+    let succeeded = false;
+    let lastErr: unknown = null;
 
-    for await (const chunk of stream) {
-      const textChunk = chunk.text;
-      if (textChunk) {
-        res.write(`data: ${JSON.stringify({ delta: textChunk })}\n\n`);
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
+
+    const keepalive = setInterval(() => {
+      if (!res.writableEnded && !clientClosed) {
+        res.write(': keepalive\n\n');
       }
-      const rawChunks = chunk.candidates?.[0]?.groundingMetadata?.groundingChunks;
-      if (Array.isArray(rawChunks)) {
-        for (const ch of rawChunks) {
-          const web = (ch as { web?: { uri?: string; title?: string } }).web;
-          if (web?.uri && !seenUris.has(web.uri)) {
-            seenUris.add(web.uri);
-            collectedSources.push({ title: web.title || web.uri, uri: web.uri });
+    }, 3000);
+
+    try {
+      const perAttemptTimeoutMs = isDeep ? 15000 : 8500;
+      for (let idx = 0; idx < candidates.length; idx += 1) {
+        if (clientClosed) break;
+        const cand = candidates[idx];
+        activeLabel = cand.label;
+
+        const runStream = async (withSearch: boolean, withUrl: boolean) => {
+          const tools: Array<Record<string, Record<string, never>>> = [];
+          if (withSearch) tools.push({ googleSearch: {} });
+          if (withUrl) tools.push({ urlContext: {} });
+          return ai.models.generateContentStream({
+            model: cand.model,
+            contents,
+            config: {
+              abortSignal: AbortSignal.timeout(perAttemptTimeoutMs),
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: cand.thinking },
+              ...(tools.length > 0 ? { tools } : {}),
+            },
+          });
+        };
+
+        try {
+          let stream = await withGeminiRetry(async () => {
+            try {
+              return await runStream(useSearch, useUrlContext);
+            } catch (streamInitErr) {
+              const msg =
+                streamInitErr instanceof Error ? streamInitErr.message.toLowerCase() : '';
+              if (
+                (useSearch || useUrlContext) &&
+                (msg.includes('429') ||
+                  msg.includes('resource_exhausted') ||
+                  msg.includes('quota') ||
+                  msg.includes('unsupported') ||
+                  msg.includes('400'))
+              ) {
+                useSearch = false;
+                useUrlContext = false;
+                searchFallbackUsed = true;
+                return await runStream(false, false);
+              }
+              throw streamInitErr;
+            }
+          }, 1);
+
+          for await (const chunk of stream) {
+            if (clientClosed) break;
+            const textChunk = chunk.text;
+            if (textChunk) {
+              emittedAnyDelta = true;
+              res.write(`data: ${JSON.stringify({ delta: textChunk })}\n\n`);
+            }
+            const rawChunks = chunk.candidates?.[0]?.groundingMetadata?.groundingChunks;
+            if (Array.isArray(rawChunks)) {
+              for (const ch of rawChunks) {
+                const web = (ch as { web?: { uri?: string; title?: string } }).web;
+                if (web?.uri && !seenUris.has(web.uri)) {
+                  seenUris.add(web.uri);
+                  collectedSources.push({ title: web.title || web.uri, uri: web.uri });
+                }
+              }
+            }
           }
+
+          succeeded = true;
+          break;
+        } catch (candErr) {
+          lastErr = candErr;
+          if (!emittedAnyDelta && isTransient503Error(candErr) && idx < candidates.length - 1) {
+            continue;
+          }
+          throw candErr;
         }
       }
+    } finally {
+      clearInterval(keepalive);
     }
 
-    const modeBadge = isDeep ? 'Hydrogen Deep Think' : 'Flash Lite';
-    const modelLabel = useSearch
-      ? `${modeBadge} · Web Search`
-      : searchFallbackUsed
-        ? `${modeBadge} · Direct (Search quota limit)`
-        : `${modeBadge} · Streaming`;
+    if (!succeeded) {
+      throw lastErr || new Error('Gemini model is experiencing temporary high demand (503).');
+    }
+
+    const capabilities: string[] = [];
+    if (useSearch) capabilities.push('Web Search');
+    if (useUrlContext) capabilities.push('URL Reader');
+    if (searchFallbackUsed) capabilities.push('Direct');
+    const modelLabel =
+      capabilities.length > 0
+        ? `${activeLabel} · ${capabilities.join(' + ')}`
+        : `${activeLabel} · Streaming`;
     res.write(
       `data: ${JSON.stringify({
         done: true,
@@ -621,8 +732,8 @@ app.post('/api/ai/solve', async (req, res) => {
   try {
     const ai = getAiClient(apiKey);
     const isDeep = reasoningMode === 'deep';
-    const selectedModel = isDeep ? SMART_MODEL : FAST_MODEL;
-    const useSearch = shouldUseSearchGrounding(query, Boolean(webSearch));
+    const candidates = getModelCandidates(isDeep);
+    let useSearch = shouldUseSearchGrounding(query, Boolean(webSearch));
 
     const systemInstruction =
       'You are GhostScout Omni AI — a frontier-grade, universal AI assistant. ' +
@@ -638,19 +749,55 @@ app.post('/api/ai/solve', async (req, res) => {
       includeMatchContext: skillLens === 'esports',
     });
 
-    const response = await withGeminiRetry(() =>
-      ai.models.generateContent({
-        model: selectedModel,
-        contents,
-        config: {
-          systemInstruction,
-          thinkingConfig: {
-            thinkingLevel: isDeep ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
-          },
-          ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-        },
-      })
-    );
+    let response = null;
+    let activeLabel = candidates[0].label;
+    let lastErr: unknown = null;
+
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+      const cand = candidates[idx];
+      activeLabel = cand.label;
+      try {
+        response = await withGeminiRetry(
+          () =>
+            ai.models.generateContent({
+              model: cand.model,
+              contents,
+              config: {
+                abortSignal: AbortSignal.timeout(9500),
+                systemInstruction,
+                thinkingConfig: { thinkingLevel: cand.thinking },
+                ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+              },
+            }),
+          idx === candidates.length - 1 ? 1 : 0
+        );
+        break;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (useSearch && (msg.includes('429') || msg.includes('resource_exhausted') || msg.includes('quota'))) {
+          useSearch = false;
+          response = await ai.models.generateContent({
+            model: cand.model,
+            contents,
+            config: {
+              abortSignal: AbortSignal.timeout(9500),
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: cand.thinking },
+            },
+          });
+          break;
+        }
+        lastErr = err;
+        if (isTransient503Error(err) && idx < candidates.length - 1) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!response) {
+      throw lastErr || new Error('Omni AI returned an empty response.');
+    }
 
     const solution = response.text?.trim();
     if (!solution) {
@@ -673,11 +820,10 @@ app.post('/api/ai/solve', async (req, res) => {
           .slice(0, 5)
       : [];
 
-    const modeBadge = isDeep ? 'Hydrogen Deep Think' : 'Flash Lite';
     res.json({
       solution,
       sources,
-      model: useSearch ? `${modeBadge} · Web Search` : `${modeBadge} · Instant`,
+      model: useSearch ? `${activeLabel} · Web Search` : `${activeLabel} · Instant`,
     });
   } catch (err) {
     const formatted = formatGeminiError(err);

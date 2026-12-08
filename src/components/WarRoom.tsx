@@ -89,6 +89,10 @@ export const WarRoom: React.FC<WarRoomProps> = ({
   });
   const [isQueryingAi, setIsQueryingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [lastAttempt, setLastAttempt] = useState<{
+    query: string;
+    attachments?: ChatAttachment[];
+  } | null>(null);
 
   const [simMode, setSimMode] = useState<'default' | 'counter'>('default');
   const [c9PosOverrides, setC9PosOverrides] = useState<Record<string, Vec2>>({});
@@ -172,6 +176,7 @@ export const WarRoom: React.FC<WarRoomProps> = ({
     setC9PosOverrides({});
     setC9BuyOverride(null);
     setAiError(null);
+    setLastAttempt(null);
 
     const firstRound = scenario.rounds[0];
     const initialPrompt = scenario.suggestedPrompts[0];
@@ -239,33 +244,64 @@ export const WarRoom: React.FC<WarRoomProps> = ({
   const handleSendQuery = async (
     query: string,
     playerOverride?: OperatorPlaybookCard,
-    attachments?: ChatAttachment[]
+    attachments?: ChatAttachment[],
+    options?: { skipUserBubble?: boolean; forceAiMode?: 'local' | 'gemini' }
   ) => {
     setAiError(null);
+    if (!playerOverride) {
+      setLastAttempt({ query, attachments });
+    }
+    const effectiveAiMode = options?.forceAiMode ?? aiMode;
     const activeSolverMode = playerOverride ? 'tactical' : solverMode;
-    const attachmentNames = attachments?.map((a) => a.name);
-    const userMsg: TacticalMessage = {
-      id: `u-${Date.now()}`,
-      sender: 'user',
-      text: query,
-      timestamp: formatClockTime(),
-      modeUsed: activeSolverMode,
-      attachmentNames: attachmentNames && attachmentNames.length > 0 ? attachmentNames : undefined,
-    };
-    setMessages((prev) => [...prev, userMsg]);
 
-    if (aiMode === 'gemini') {
+    if (!options?.skipUserBubble) {
+      const attachmentNames = attachments?.map((a) => a.name);
+      const userMsg: TacticalMessage = {
+        id: `u-${Date.now()}`,
+        sender: 'user',
+        text: query,
+        timestamp: formatClockTime(),
+        modeUsed: activeSolverMode,
+        attachmentNames: attachmentNames && attachmentNames.length > 0 ? attachmentNames : undefined,
+      };
+      setMessages((prev) => [...prev, userMsg]);
+    }
+
+    if (effectiveAiMode === 'gemini') {
       setIsQueryingAi(true);
       try {
         if (activeSolverMode === 'universal') {
           const matchContext = [
-            `Match: ${scenario.title} on ${scenario.mapName} Round ${round.roundNumber}`,
+            `Match: ${scenario.title} on ${scenario.mapName} Round ${round.roundNumber} (${round.c9Side})`,
             `Simulated C9 Win Prob: ${simOutcome.baselineWinPct}% -> ${simOutcome.simulatedWinPct}% (${simOutcome.verdictLabel})`,
-            `Buy Tier: C9 ${simOutcome.buyTier} vs Opp ${round.buyTypeOpp}`,
-            `Detected Utility Collisions: ${simOutcome.collisions
-              .map((c) => `${c.utilA.callout} (${c.dangerScore}%, ${c.timingWindow})`)
-              .join('; ')}`,
-          ].join('\n');
+            `Buy Tier: C9 ${simOutcome.buyTier} (${round.c9BankAvg} avg) vs ${scenario.opponentTag} ${round.buyTypeOpp} (${round.oppBankAvg} avg)`,
+            `Detected Utility Collisions: ${
+              simOutcome.collisions.length > 0
+                ? simOutcome.collisions
+                    .map((c) => `${c.utilA.callout} (${c.dangerScore}%, ${c.timingWindow})`)
+                    .join('; ')
+                : 'None active'
+            }`,
+            `Opponent Playbooks: ${scenario.playbooks
+              .slice(0, 5)
+              .map(
+                (p) =>
+                  `${p.ign} (${p.agent}, ${p.signatureWeapon}, FB ${p.firstBloodRate}, ${p.openingAngle}) -> Counter: ${p.counterPlayRule}`
+              )
+              .join(' | ')}`,
+            scenario.mapVetoPool?.length
+              ? `BO3 Veto Pool: ${scenario.mapVetoPool
+                  .map((m) => `${m.map} (C9 ${m.c9WinPct}% vs Opp ${m.oppWinPct}% -> ${m.recommendation})`)
+                  .join('; ')}`
+              : '',
+            round.recommendedCounters.length > 0
+              ? `Recommended Counters: ${round.recommendedCounters
+                  .map((c) => `${c.callout} [${c.agent}]: ${c.instruction}`)
+                  .join('; ')}`
+              : '',
+          ]
+            .filter(Boolean)
+            .join('\n');
 
           const res = await fetch('/api/ai/solve-stream', {
             method: 'POST',
@@ -292,10 +328,20 @@ export const WarRoom: React.FC<WarRoomProps> = ({
           });
 
           if (!res.ok || !res.body) {
-            const errJson = await res.json().catch(() => ({}));
+            const rawText = await res.text().catch(() => '');
+            let errMessage = '';
+            try {
+              const errJson = JSON.parse(rawText) as { error?: string };
+              errMessage = errJson.error || '';
+            } catch {
+              if (res.status === 504 || res.status === 502 || res.status === 503) {
+                errMessage =
+                  'Google Gemini servers timed out or are busy (503). Tap "Retry Live AI" or click "Use Instant Engine & Answer Now" below.';
+              }
+            }
             setAiError(
-              (errJson as { error?: string }).error ||
-                'Live Gemini request failed. Switch to Instant Engine for zero-key operation.'
+              errMessage ||
+                'Live Gemini request failed. Tap "Retry Live AI" or click "Use Instant Engine & Answer Now" below.'
             );
             setIsQueryingAi(false);
             return;
@@ -400,24 +446,32 @@ export const WarRoom: React.FC<WarRoomProps> = ({
           }),
         });
 
-        const data = await res.json();
+        const rawScoutText = await res.text().catch(() => '');
+        let data: { cards?: JarvisCardSet; model?: string; error?: string } = {};
+        try {
+          data = JSON.parse(rawScoutText) as typeof data;
+        } catch {
+          data = {};
+        }
+
         if (!res.ok || !data.cards) {
           setAiError(
             data.error ||
-              'Live Gemini request failed. Switch to Instant Engine for zero-key operation.'
+              'Google Gemini servers timed out or are busy (503). Tap "Retry Live AI" or click "Use Instant Engine & Answer Now" below.'
           );
           setIsQueryingAi(false);
           return;
         }
 
+        const modelTag = data.model === 'gemini-4-hydrogen' ? 'Hydrogen' : 'Flash Lite';
         const jarvisMsg: TacticalMessage = {
           id: `j-${Date.now() + 1}`,
           sender: 'jarvis',
           text: '',
           timestamp: formatClockTime(),
-          contextLabel: `Flash Lite · ${scenario.mapName} R${round.roundNumber}`,
+          contextLabel: `${modelTag} · ${scenario.mapName} R${round.roundNumber}`,
           modeUsed: 'tactical',
-          cards: data.cards as JarvisCardSet,
+          cards: data.cards,
         };
         setCounterHighlightActive(true);
         setMessages((prev) => [...prev, jarvisMsg]);
@@ -438,7 +492,8 @@ export const WarRoom: React.FC<WarRoomProps> = ({
         query,
         scenario,
         { ...round, buyTypeC9: simOutcome.buyTier },
-        trainedRules
+        trainedRules,
+        skillLens
       );
       const localOmniMsg: TacticalMessage = {
         id: `j-${Date.now() + 1}`,
@@ -448,6 +503,7 @@ export const WarRoom: React.FC<WarRoomProps> = ({
         contextLabel: `Instant Engine (${trainedRules.filter((r) => r.active).length} rules)`,
         modeUsed: 'universal',
         solutionMarkdown,
+        queryForRegen: query,
       };
       setMessages((prev) => [...prev, localOmniMsg]);
       return;
@@ -724,10 +780,29 @@ export const WarRoom: React.FC<WarRoomProps> = ({
               onOpenTrainAi={() => setIsTrainModalOpen(true)}
               onClearChat={() => {
                 setAiError(null);
+                setLastAttempt(null);
                 setMessages([]);
               }}
               isQuerying={isQueryingAi}
               aiError={aiError}
+              onRetryLast={
+                lastAttempt
+                  ? () =>
+                      handleSendQuery(lastAttempt.query, undefined, lastAttempt.attachments, {
+                        skipUserBubble: true,
+                      })
+                  : undefined
+              }
+              onSwitchToInstantAndSolve={() => {
+                setAiMode('local');
+                setAiError(null);
+                if (lastAttempt) {
+                  handleSendQuery(lastAttempt.query, undefined, lastAttempt.attachments, {
+                    skipUserBubble: true,
+                    forceAiMode: 'local',
+                  });
+                }
+              }}
               onSendQuery={(q, atts) => handleSendQuery(q, undefined, atts)}
               counterHighlightActive={counterHighlightActive}
               onToggleCounterHighlight={() => {
@@ -736,6 +811,15 @@ export const WarRoom: React.FC<WarRoomProps> = ({
                   setSimMode(next ? 'counter' : 'default');
                   return next;
                 });
+              }}
+              onApplyCounterAndTimer={() => {
+                setCounterHighlightActive(true);
+                setSimMode('counter');
+                setTimelineProgress(35);
+                setIsPlaying(true);
+                setTimeoutSec(30.0);
+                setTimeoutActive(true);
+                setMobilePane('map');
               }}
             />
           </div>

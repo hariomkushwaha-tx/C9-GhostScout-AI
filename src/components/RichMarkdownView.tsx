@@ -6,13 +6,20 @@ interface RichMarkdownViewProps {
 }
 
 function renderInlineFormatting(text: string): React.ReactNode {
-  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  const tokens = text.split(/(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)]+\))/g);
   return tokens.map((tok, idx) => {
     if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
       return (
         <strong key={idx} className="font-semibold text-slate-950 dark:text-white">
           {tok.slice(2, -2)}
         </strong>
+      );
+    }
+    if (tok.startsWith('*') && tok.endsWith('*') && tok.length > 2) {
+      return (
+        <em key={idx} className="italic text-slate-800 dark:text-slate-200">
+          {tok.slice(1, -1)}
+        </em>
       );
     }
     if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
@@ -23,6 +30,20 @@ function renderInlineFormatting(text: string): React.ReactNode {
         >
           {tok.slice(1, -1)}
         </code>
+      );
+    }
+    const linkMatch = tok.match(/^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/);
+    if (linkMatch) {
+      return (
+        <a
+          key={idx}
+          href={linkMatch[2]}
+          target="_blank"
+          rel="noreferrer"
+          className="font-medium text-[#0077CC] dark:text-[#38BDF8] underline underline-offset-2 hover:opacity-80"
+        >
+          {linkMatch[1]}
+        </a>
       );
     }
     return <React.Fragment key={idx}>{tok}</React.Fragment>;
@@ -114,6 +135,17 @@ export const RichMarkdownView: React.FC<RichMarkdownViewProps> = ({ content }) =
 
       if (!trimmed) {
         blocks.push(<div key={`sp-${segIdx}-${i}`} className="h-1.5" />);
+        i += 1;
+        continue;
+      }
+
+      if (/^---+$/.test(trimmed)) {
+        blocks.push(
+          <hr
+            key={`hr-${segIdx}-${i}`}
+            className="my-2 border-slate-200 dark:border-slate-800"
+          />
+        );
         i += 1;
         continue;
       }
