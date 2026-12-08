@@ -487,13 +487,18 @@ export const WarRoom: React.FC<WarRoomProps> = ({
       return;
     }
 
-    if (activeSolverMode === 'universal') {
+    const isGeneralGreetingOrMath =
+      /^(hi+|hello+|hey+|namaste|hlo+|hola|kaise ho|how are you|who are you|what can you do|help|tum kaun ho|aap kaun ho|kya kar sakte ho)[?!.\s]*$/i.test(
+        query.trim()
+      ) || /^[\d\s+\-*/^().%]+$/.test(query.trim());
+
+    if (activeSolverMode === 'universal' || isGeneralGreetingOrMath) {
       const solutionMarkdown = solveUniversalLocal(
         query,
         scenario,
         { ...round, buyTypeC9: simOutcome.buyTier },
         trainedRules,
-        skillLens
+        isGeneralGreetingOrMath ? 'general' : skillLens
       );
       const localOmniMsg: TacticalMessage = {
         id: `j-${Date.now() + 1}`,
