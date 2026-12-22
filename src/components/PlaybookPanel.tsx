@@ -173,8 +173,16 @@ export const PlaybookPanel: React.FC<PlaybookPanelProps> = ({
   };
 
   const handleExportCoachDossier = () => {
+    const esc = (val: unknown) =>
+      String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
     const html = `<!doctype html>
-<html><head><meta charset="utf-8"><title>${scenario.title} — C9 Coach Dossier</title>
+<html><head><meta charset="utf-8"><title>${esc(scenario.title)} — C9 Coach Dossier</title>
 <style>
   body{font-family:system-ui,-apple-system,sans-serif;max-width:820px;margin:32px auto;padding:0 20px;color:#0a0a0a;line-height:1.45}
   h1{font-size:22px;margin:0 0 4px} .sub{color:#525252;font-size:13px;margin-bottom:20px}
@@ -183,12 +191,12 @@ export const PlaybookPanel: React.FC<PlaybookPanelProps> = ({
   th,td{border:1px solid #e5e5e5;padding:8px 10px;text-align:left} th{background:#f8fafc}
   .box{background:#f8fafc;border:1px solid #e5e5e5;padding:12px;margin-top:10px;font-size:13px}
 </style></head><body>
-<h1>${scenario.title} (${scenario.mapName})</h1>
+<h1>${esc(scenario.title)} (${esc(scenario.mapName)})</h1>
 <div class="sub">C9 GhostScout AI · Pre-Match Stage Dossier · Simulated Edge: ${simOutcome.baselineWinPct}% → ${simOutcome.simulatedWinPct}%</div>
 <h2>01. Operator Opening-Engagement Model</h2>
 <div class="box">${
       simOutcome.sniperModel
-        ? `<strong>${simOutcome.sniperModel.playerIgn} (${simOutcome.sniperModel.weapon})</strong> — Dry Peek: ${simOutcome.sniperModel.dryPeekWinPct}% | Countered: ${simOutcome.sniperModel.counteredWinPct}%<br>${simOutcome.sniperModel.antiOpDirective}`
+        ? `<strong>${esc(simOutcome.sniperModel.playerIgn)} (${esc(simOutcome.sniperModel.weapon)})</strong> — Dry Peek: ${simOutcome.sniperModel.dryPeekWinPct}% | Countered: ${simOutcome.sniperModel.counteredWinPct}%<br>${esc(simOutcome.sniperModel.antiOpDirective)}`
         : 'Standard rifle opening posture.'
     }</div>
 <h2>02. Detected Utility Collision Timings (Round ${round.roundNumber})</h2>
@@ -196,14 +204,14 @@ export const PlaybookPanel: React.FC<PlaybookPanelProps> = ({
 ${simOutcome.collisions
   .map(
     (c) =>
-      `<tr><td>${c.utilA.callout} (${c.dangerScore}%)</td><td>${c.utilA.ownerIgn} + ${c.utilB.ownerIgn}</td><td>${c.timingWindow}</td><td>${c.counterDirective}</td></tr>`
+      `<tr><td>${esc(c.utilA.callout)} (${c.dangerScore}%)</td><td>${esc(c.utilA.ownerIgn)} + ${esc(c.utilB.ownerIgn)}</td><td>${esc(c.timingWindow)}</td><td>${esc(c.counterDirective)}</td></tr>`
   )
   .join('')}
 </tbody></table>
 <h2>03. Series Map Veto Recommendation</h2>
-<table><thead><tr><th>Map</th><th>Cloud9</th><th>${scenario.opponentTag}</th><th>Recommendation</th></tr></thead><tbody>
+<table><thead><tr><th>Map</th><th>Cloud9</th><th>${esc(scenario.opponentTag)}</th><th>Recommendation</th></tr></thead><tbody>
 ${vetoRows
-  .map((v) => `<tr><td>${v.map}</td><td>${v.c9WinPct}%</td><td>${v.oppWinPct}%</td><td><strong>${v.recommendation}</strong></td></tr>`)
+  .map((v) => `<tr><td>${esc(v.map)}</td><td>${v.c9WinPct}%</td><td>${v.oppWinPct}%</td><td><strong>${esc(v.recommendation)}</strong></td></tr>`)
   .join('')}
 </tbody></table>
 <h2>04. Opponent Operator Playbooks</h2>
@@ -211,7 +219,7 @@ ${vetoRows
 ${scenario.playbooks
   .map(
     (p) =>
-      `<tr><td><strong>${p.ign}</strong> (${p.firstBloodRate} FB)</td><td>${p.agent} · ${p.signatureWeapon}</td><td>${p.openingAngle}</td><td>${p.counterPlayRule}</td></tr>`
+      `<tr><td><strong>${esc(p.ign)}</strong> (${esc(p.firstBloodRate)} FB)</td><td>${esc(p.agent)} · ${esc(p.signatureWeapon)}</td><td>${esc(p.openingAngle)}</td><td>${esc(p.counterPlayRule)}</td></tr>`
   )
   .join('')}
 </tbody></table>

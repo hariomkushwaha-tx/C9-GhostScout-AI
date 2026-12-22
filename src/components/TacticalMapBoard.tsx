@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   Pause,
@@ -113,6 +113,14 @@ export const TacticalMapBoard: React.FC<TacticalMapBoardProps> = ({
   const [litZoneId, setLitZoneId] = useState<string | null>(null);
   const [selectedNote, setSelectedNote] = useState<string | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  useEffect(() => {
+    setDrawnArrows([]);
+    setDraftArrow(null);
+    setLitZoneId(null);
+    setSelectedNote(null);
+    setDraggingPlayerId(null);
+  }, [scenario.id, round.roundNumber]);
 
   const activePhase: SimulationPhase =
     timelineProgress < 20

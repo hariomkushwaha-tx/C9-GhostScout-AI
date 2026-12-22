@@ -164,13 +164,14 @@ export function simulateRoundOutcome({
 }: SimulateRoundInput): SimulationOutcome {
   const collisions = detectUtilityCollisions(round);
   const buyTier = c9BuyOverride ?? round.buyTypeC9;
-  const c9Strength = BUY_STRENGTH[buyTier];
   const oppStrength = BUY_STRENGTH[round.buyTypeOpp];
-  const buyDelta = (c9Strength - oppStrength) * 0.24;
+  const baselineBuyDelta = (BUY_STRENGTH[round.buyTypeC9] - oppStrength) * 0.24;
+  const buyDelta = (BUY_STRENGTH[buyTier] - oppStrength) * 0.24;
 
   const evalSnapshot = (
     players: PlayerToken[],
-    utilities: UtilityNode[]
+    utilities: UtilityNode[],
+    evalBuyDelta: number
   ): {
     winPct: number;
     crossfireLinks: CrossfireLink[];
@@ -231,7 +232,7 @@ export function simulateRoundOutcome({
 
     const rawScore =
       48 +
-      buyDelta +
+      evalBuyDelta +
       (round.c9Side === 'Defense' ? 3 : -1) +
       Math.min(18, crossfireLinks.length * 5) +
       Math.min(14, counterHits * 5) -
@@ -243,7 +244,7 @@ export function simulateRoundOutcome({
   };
 
   // Baseline evaluation (recorded round without custom overrides or counter protocol)
-  const baselineEval = evalSnapshot(round.players, round.utilities);
+  const baselineEval = evalSnapshot(round.players, round.utilities, baselineBuyDelta);
 
   // Build effective players & utilities for active mode + coach drag overrides
   let effectiveUtilities: UtilityNode[] = [...round.utilities];
@@ -344,7 +345,7 @@ export function simulateRoundOutcome({
     return player;
   });
 
-  const simulatedEval = evalSnapshot(effectivePlayers, effectiveUtilities);
+  const simulatedEval = evalSnapshot(effectivePlayers, effectiveUtilities, buyDelta);
   const deltaPct = simulatedEval.winPct - baselineEval.winPct;
 
   let verdictLabel = 'Neutral Baseline';

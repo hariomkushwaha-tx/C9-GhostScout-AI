@@ -353,6 +353,7 @@ export const WarRoom: React.FC<WarRoomProps> = ({
           let buffer = '';
           let fullText = '';
           let appended = false;
+          let sawError = false;
 
           while (true) {
             const { value, done } = await reader.read();
@@ -377,6 +378,7 @@ export const WarRoom: React.FC<WarRoomProps> = ({
                 continue;
               }
               if (payload.error) {
+                sawError = true;
                 setAiError(payload.error);
                 break;
               }
@@ -422,6 +424,12 @@ export const WarRoom: React.FC<WarRoomProps> = ({
                 );
               }
             }
+          }
+
+          if (!appended && !sawError) {
+            setAiError(
+              'Live AI returned an empty response. Tap "Retry Live AI" or click "Use Instant Engine & Answer Now" below.'
+            );
           }
           return;
         }

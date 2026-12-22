@@ -445,9 +445,10 @@ if __name__ == "__main__":
           </div>
 
           <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-3">
-            {scenarios.slice(0, 3).map((sc, idx) => {
+            {scenarios.map((sc, idx) => {
               const active = idx === selectedIdx;
               const starPlayer = sc.playbooks[0];
+              const badgeNum = idx + 1 < 10 ? `0${idx + 1}` : `${idx + 1}`;
               return (
                 <article
                   key={sc.id}
@@ -464,7 +465,7 @@ if __name__ == "__main__":
                   <div>
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-mono font-bold text-[#0088EE] dark:text-[#38BDF8]">
-                        Match 0{idx + 1} · {sc.mapName} ({sc.rounds.length} Rounds)
+                        Match {badgeNum} · {sc.mapName} ({sc.rounds.length} {sc.rounds.length === 1 ? 'Round' : 'Rounds'})
                       </span>
                       <span className="font-mono font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
                         {sc.scoreSummary}

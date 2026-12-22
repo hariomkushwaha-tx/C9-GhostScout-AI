@@ -586,8 +586,10 @@ app.post('/api/ai/solve-stream', async (req, res) => {
     let lastErr: unknown = null;
 
     let clientClosed = false;
-    req.on('close', () => {
-      clientClosed = true;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+      }
     });
 
     const keepalive = setInterval(() => {
@@ -662,8 +664,13 @@ app.post('/api/ai/solve-stream', async (req, res) => {
             }
           }
 
-          succeeded = true;
-          break;
+          if (emittedAnyDelta || clientClosed) {
+            succeeded = emittedAnyDelta;
+            break;
+          }
+          if (idx < candidates.length - 1) {
+            continue;
+          }
         } catch (candErr) {
           lastErr = candErr;
           if (!emittedAnyDelta && isTransient503Error(candErr) && idx < candidates.length - 1) {
@@ -676,8 +683,13 @@ app.post('/api/ai/solve-stream', async (req, res) => {
       clearInterval(keepalive);
     }
 
-    if (!succeeded) {
-      throw lastErr || new Error('Gemini model is experiencing temporary high demand (503).');
+    if (clientClosed) {
+      if (!res.writableEnded) res.end();
+      return;
+    }
+
+    if (!succeeded || !emittedAnyDelta) {
+      throw lastErr || new Error('Gemini returned an empty stream. Please retry.');
     }
 
     const capabilities: string[] = [];
